@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -23,7 +24,13 @@ from .sync import run_sync
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIST = BASE_DIR / "frontend" / "dist"
 
-app = FastAPI(title="00406A Daily Tracker API", version="1.0.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title="00406A Daily Tracker API", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -33,11 +40,6 @@ app.add_middleware(
 )
 
 _sync_lock = asyncio.Lock()
-
-
-@app.on_event("startup")
-def on_startup() -> None:
-    init_db()
 
 
 def _resolve_date(conn, requested: Optional[str]) -> str:
@@ -127,7 +129,8 @@ if FRONTEND_DIST.exists():
     def serve_spa(full_path: str):
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="API endpoint not found")
-        target = FRONTEND_DIST / full_path
-        if full_path and target.is_file():
+        dist_root = FRONTEND_DIST.resolve()
+        target = (FRONTEND_DIST / full_path).resolve()
+        if full_path and target.is_relative_to(dist_root) and target.is_file():
             return FileResponse(str(target))
-        return FileResponse(str(FRONTEND_DIST / "index.html"))
+        return FileResponse(str(dist_root / "index.html"))

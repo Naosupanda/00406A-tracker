@@ -25,109 +25,111 @@ def run_sync(days: int = 5, etf_id: str = "00406A") -> dict:
     """Fetch recent CTBC disclosures and corresponding TAIFEX TXO/TX data into SQLite."""
     init_db()
     conn = get_connection()
-    ctbc = CTBCClient()
-    taifex = TAIFEXClient()
-    now_iso = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    try:
+        ctbc = CTBCClient()
+        taifex = TAIFEXClient()
+        now_iso = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
 
-    today = datetime.now(TAIPEI_TZ).date()
-    # Add +1 day ahead just in case server clock vs Taipei boundary
-    end_date = today + timedelta(days=1)
-    start_date = today - timedelta(days=max(days, 1))
+        today = datetime.now(TAIPEI_TZ).date()
+        # Add +1 day ahead just in case server clock vs Taipei boundary
+        end_date = today + timedelta(days=1)
+        start_date = today - timedelta(days=max(days, 1))
 
-    synced_nav_dates: list[str] = []
-    skipped_dates: list[str] = []
-    errors: list[str] = []
+        synced_nav_dates: list[str] = []
+        skipped_dates: list[str] = []
+        errors: list[str] = []
 
-    cursor = start_date
-    while cursor <= end_date:
-        if cursor.weekday() < 5:
-            iso = cursor.isoformat()
+        cursor = start_date
+        while cursor <= end_date:
+            if cursor.weekday() < 5:
+                iso = cursor.isoformat()
+                try:
+                    raw = ctbc.fetch_buyback(iso, etf_id=etf_id)
+                    if raw:
+                        parsed = CTBCClient.parse_buyback(raw, synced_at_iso=now_iso)
+                        snap = parsed["snapshot"]
+                        upsert_snapshot(conn, snap)
+                        replace_holdings_for_date(
+                            conn,
+                            snap["nav_date"],
+                            parsed["stocks"],
+                            parsed["futures"],
+                            parsed["options"],
+                        )
+                        conn.commit()
+                        if snap["nav_date"] not in synced_nav_dates:
+                            synced_nav_dates.append(snap["nav_date"])
+                    else:
+                        skipped_dates.append(iso)
+                except Exception as exc:
+                    errors.append(f"CTBC {iso}: {exc}")
+                time.sleep(0.15)
+            cursor += timedelta(days=1)
+
+        synced_nav_dates.sort()
+
+        # Fetch TAIFEX history covering 5 calendar days before min_nav_date (to compute ΔOI on earliest day) up to max_nav_date
+        taifex_opt_count = 0
+        taifex_fut_count = 0
+        taifex_dates: list[str] = []
+
+        if synced_nav_dates:
+            min_d = date.fromisoformat(synced_nav_dates[0]) - timedelta(days=5)
+            max_d = max(date.fromisoformat(synced_nav_dates[-1]), today)
+        else:
+            min_d = start_date - timedelta(days=5)
+            max_d = today
+
+        # Chunk into <= 25-day windows for TAIFEX CSV download limits
+        chunk_start = min_d
+        while chunk_start <= max_d:
+            chunk_end = min(chunk_start + timedelta(days=24), max_d)
+            s_iso, e_iso = chunk_start.isoformat(), chunk_end.isoformat()
             try:
-                raw = ctbc.fetch_buyback(iso, etf_id=etf_id)
-                if raw:
-                    parsed = CTBCClient.parse_buyback(raw, synced_at_iso=now_iso)
-                    snap = parsed["snapshot"]
-                    upsert_snapshot(conn, snap)
-                    replace_holdings_for_date(
-                        conn,
-                        snap["nav_date"],
-                        parsed["stocks"],
-                        parsed["futures"],
-                        parsed["options"],
-                    )
-                    conn.commit()
-                    if snap["nav_date"] not in synced_nav_dates:
-                        synced_nav_dates.append(snap["nav_date"])
-                else:
-                    skipped_dates.append(iso)
+                opt_rows = taifex.fetch_txo_history(s_iso, e_iso)
+                fut_rows = taifex.fetch_tx_history(s_iso, e_iso)
+                taifex_opt_count += upsert_taifex_options(conn, opt_rows)
+                taifex_fut_count += upsert_taifex_futures(conn, fut_rows)
+                conn.commit()
+                for r in opt_rows:
+                    if r["trade_date"] not in taifex_dates:
+                        taifex_dates.append(r["trade_date"])
             except Exception as exc:
-                errors.append(f"CTBC {iso}: {exc}")
-            time.sleep(0.15)
-        cursor += timedelta(days=1)
+                errors.append(f"TAIFEX CSV {s_iso}..{e_iso}: {exc}")
+            chunk_start = chunk_end + timedelta(days=1)
+            time.sleep(0.2)
 
-    synced_nav_dates.sort()
+        # Also ensure latest OpenAPI day is captured if any nav_date is missing in taifex_options
+        missing_taifex = [
+            d for d in synced_nav_dates
+            if conn.execute("SELECT 1 FROM taifex_options WHERE trade_date = ? LIMIT 1", (d,)).fetchone() is None
+        ]
+        if missing_taifex:
+            try:
+                opt_latest, fut_latest = taifex.fetch_latest_openapi()
+                taifex_opt_count += upsert_taifex_options(conn, opt_latest)
+                taifex_fut_count += upsert_taifex_futures(conn, fut_latest)
+                conn.commit()
+            except Exception as exc:
+                errors.append(f"TAIFEX OpenAPI fallback: {exc}")
 
-    # Fetch TAIFEX history covering 5 calendar days before min_nav_date (to compute ΔOI on earliest day) up to max_nav_date
-    taifex_opt_count = 0
-    taifex_fut_count = 0
-    taifex_dates: list[str] = []
-
-    if synced_nav_dates:
-        min_d = date.fromisoformat(synced_nav_dates[0]) - timedelta(days=5)
-        max_d = max(date.fromisoformat(synced_nav_dates[-1]), today)
-    else:
-        min_d = start_date - timedelta(days=5)
-        max_d = today
-
-    # Chunk into <= 25-day windows for TAIFEX CSV download limits
-    chunk_start = min_d
-    while chunk_start <= max_d:
-        chunk_end = min(chunk_start + timedelta(days=24), max_d)
-        s_iso, e_iso = chunk_start.isoformat(), chunk_end.isoformat()
-        try:
-            opt_rows = taifex.fetch_txo_history(s_iso, e_iso)
-            fut_rows = taifex.fetch_tx_history(s_iso, e_iso)
-            taifex_opt_count += upsert_taifex_options(conn, opt_rows)
-            taifex_fut_count += upsert_taifex_futures(conn, fut_rows)
-            conn.commit()
-            for r in opt_rows:
-                if r["trade_date"] not in taifex_dates:
-                    taifex_dates.append(r["trade_date"])
-        except Exception as exc:
-            errors.append(f"TAIFEX CSV {s_iso}..{e_iso}: {exc}")
-        chunk_start = chunk_end + timedelta(days=1)
-        time.sleep(0.2)
-
-    # Also ensure latest OpenAPI day is captured if any nav_date is missing in taifex_options
-    missing_taifex = [
-        d for d in synced_nav_dates
-        if conn.execute("SELECT 1 FROM taifex_options WHERE trade_date = ? LIMIT 1", (d,)).fetchone() is None
-    ]
-    if missing_taifex:
-        try:
-            opt_latest, fut_latest = taifex.fetch_latest_openapi()
-            taifex_opt_count += upsert_taifex_options(conn, opt_latest)
-            taifex_fut_count += upsert_taifex_futures(conn, fut_latest)
-            conn.commit()
-        except Exception as exc:
-            errors.append(f"TAIFEX OpenAPI fallback: {exc}")
-
-    # Backfill tx_spot on daily_snapshots from taifex_futures if any snapshot lacked TX futures price
-    conn.execute(
-        """
-        UPDATE daily_snapshots
-        SET tx_spot = (
-            SELECT COALESCE(tf.settlement, tf.close_price)
-            FROM taifex_futures tf
-            WHERE tf.trade_date = daily_snapshots.nav_date
-            ORDER BY tf.contract_ym ASC
-            LIMIT 1
+        # Backfill tx_spot on daily_snapshots from taifex_futures if any snapshot lacked TX futures price
+        conn.execute(
+            """
+            UPDATE daily_snapshots
+            SET tx_spot = (
+                SELECT COALESCE(tf.settlement, tf.close_price)
+                FROM taifex_futures tf
+                WHERE tf.trade_date = daily_snapshots.nav_date
+                ORDER BY tf.contract_ym ASC
+                LIMIT 1
+            )
+            WHERE tx_spot IS NULL
+            """
         )
-        WHERE tx_spot IS NULL
-        """
-    )
-    conn.commit()
-    conn.close()
+        conn.commit()
+    finally:
+        conn.close()
 
     return {
         "status": "ok" if not errors else "partial",
