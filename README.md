@@ -55,7 +55,7 @@ python -m backend.sync --days 5
 
 ### 4. 設定每日自動排程（Windows 選用）
 
-若希望週一至週五 `19:15` 自動同步最新資料，可在專案根目錄執行：
+若希望週一至週五 `14:00` 自動同步最新資料，可在專案根目錄執行：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\register_task.ps1
