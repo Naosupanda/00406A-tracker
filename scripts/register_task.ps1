@@ -16,8 +16,8 @@ Add-Content -Path "$LogFile" -Value "=== Sync finished (exit `$LASTEXITCODE) ===
 Set-Content -Path $RunnerScript -Value $RunnerContent -Encoding UTF8
 
 $Action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$RunnerScript`""
-$Trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 19:15
+$Trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 14:00
 $Settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 
-Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Description "Daily 19:15 sync for 00406A CTBC portfolio and TAIFEX TXO/TX data" -Force | Out-Null
+Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Description "Daily 14:00 sync for 00406A CTBC portfolio and TAIFEX TXO/TX data" -Force | Out-Null
 Get-ScheduledTask -TaskName $TaskName | Select-Object TaskName, State
