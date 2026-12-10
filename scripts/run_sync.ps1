@@ -1,0 +1,6 @@
+﻿$ErrorActionPreference = "Continue"
+Set-Location "C:\Users\jacky\.gemini\antigravity\scratch\00406a-tracker"
+$ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
+Add-Content -Path "C:\Users\jacky\.gemini\antigravity\scratch\00406a-tracker\data\sync.log" -Value "=== Sync started at $ts ==="
+& "C:\Users\jacky\AppData\Local\hermes\hermes-agent\venv\Scripts\python.exe" -m backend.sync --days 5 *>> "C:\Users\jacky\.gemini\antigravity\scratch\00406a-tracker\data\sync.log"
+Add-Content -Path "C:\Users\jacky\.gemini\antigravity\scratch\00406a-tracker\data\sync.log" -Value "=== Sync finished (exit $LASTEXITCODE) ==="

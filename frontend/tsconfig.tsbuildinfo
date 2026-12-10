@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/mcpbridge.ts","./src/types.ts","./src/vite-env.d.ts","./src/components/badges.tsx","./src/components/optionstab.tsx","./src/components/overviewtab.tsx","./src/components/stockstab.tsx","./src/utils/format.ts"],"version":"5.6.3"}

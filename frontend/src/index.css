@@ -1,0 +1,24 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-canvas: #f7f6f2;
+    --bg-card: #ffffff;
+    --border-stone: #e5e4de;
+    --navy-official: #1e3a5f;
+    --amber-inferred: #9a5b00;
+    --tw-up: #c82333;
+    --tw-down: #0f7b4e;
+  }
+
+  body {
+    font-family: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, -apple-system, sans-serif;
+    background-color: var(--bg-canvas);
+    color: #18181b;
+  }
+
+  .tabular-nums {
+    font-family: "JetBrains Mono", "Noto Sans TC", ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
