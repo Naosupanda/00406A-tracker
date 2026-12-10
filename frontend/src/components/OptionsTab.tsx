@@ -208,6 +208,7 @@ const ContractSplitCard: React.FC<{ contract: ContractAnalysis; txSpot: number |
                   <tr>
                     <th className="px-3 py-2 font-semibold">候選履約價</th>
                     <th className="px-3 py-2 text-right font-semibold">全市場 OI</th>
+                    <th className="px-3 py-2 text-right font-semibold">推估配置</th>
                     <th className="px-3 py-2 text-right font-semibold">日增減 ΔOI</th>
                     <th className="px-3 py-2 text-right font-semibold">成交量</th>
                     <th className="px-3 py-2 text-right font-semibold">結算價</th>
@@ -220,6 +221,9 @@ const ContractSplitCard: React.FC<{ contract: ContractAnalysis; txSpot: number |
                       <td className="px-3 py-2 font-bold whitespace-nowrap text-[#9A5B00]">{formatInt(c.strike)}</td>
                       <td className="px-3 py-2 text-right font-semibold whitespace-nowrap text-zinc-900">
                         {formatInt(c.open_interest)} 口
+                      </td>
+                      <td className="px-3 py-2 text-right font-medium whitespace-nowrap text-[#1E3A5F]">
+                        {c.allocated_lots !== undefined ? `${formatInt(c.allocated_lots)} 口` : "—"}
                       </td>
                       <td className={`px-3 py-2 text-right font-semibold whitespace-nowrap ${twDeltaColor(c.oi_change)}`}>
                         {formatSignedInt(c.oi_change)}
@@ -275,7 +279,7 @@ const ContractSplitCard: React.FC<{ contract: ContractAnalysis; txSpot: number |
 };
 
 export const OptionsTab: React.FC<{ data: OptionsResponse }> = ({ data }) => {
-  const { summary, contracts, tx_spot } = data;
+  const { summary, contracts, tx_spot, futures_summary } = data;
   const overallMoneyness = formatMoneyness(summary.inferred_moneyness_pct);
 
   return (
@@ -284,14 +288,48 @@ export const OptionsTab: React.FC<{ data: OptionsResponse }> = ({ data }) => {
       <section className="rounded-xl border border-[#E5E4DE] bg-white p-5 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-bold text-zinc-900">
-            選擇權部位彙總與期交所 OI 交叉對照
+            期權部位彙總與期交所 OI 交叉對照
           </h2>
           <span className="tabular-nums text-xs text-zinc-600">
             當日大台結算價參考：{tx_spot ? formatInt(tx_spot) : "—"} 點
           </span>
         </div>
 
-        <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-5">
+          <div className="rounded-lg border border-[#C8D4E3] bg-[#F2F6FA] p-3.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-zinc-600">臺指期貨多單 (TX)</span>
+              <OfficialBadge label="官方" />
+            </div>
+            <div className="mt-1.5 flex items-baseline gap-2">
+              <span className="tabular-nums text-xl font-bold text-[#1E3A5F]">
+                {futures_summary ? `${formatInt(futures_summary.tx_long_lots)} 口` : "—"}
+              </span>
+              {futures_summary?.tx_long_lots_diff !== null && futures_summary?.tx_long_lots_diff !== undefined && (
+                <span className={`tabular-nums text-xs font-semibold ${twDeltaColor(futures_summary.tx_long_lots_diff)}`}>
+                  {formatSignedInt(futures_summary.tx_long_lots_diff)}
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 tabular-nums text-xs text-zinc-600">
+              {futures_summary ? (
+                <>
+                  權重 {formatPct(futures_summary.future_weight)} ・{" "}
+                  {futures_summary.futures.length === 0
+                    ? "無部位"
+                    : futures_summary.futures.map((f, idx) => (
+                        <span key={`${f.code}-${f.contract_ym}`}>
+                          {idx > 0 ? " / " : ""}
+                          {f.contract_ym}:{formatInt(f.qty)}
+                        </span>
+                      ))}
+                </>
+              ) : (
+                "—"
+              )}
+            </div>
+          </div>
+
           <div className="rounded-lg border border-[#C8D4E3] bg-[#F2F6FA] p-3.5">
             <div className="flex items-center justify-between">
               <span className="text-xs text-zinc-600">官方 Short Call 合計</span>
@@ -301,7 +339,7 @@ export const OptionsTab: React.FC<{ data: OptionsResponse }> = ({ data }) => {
               {formatInt(summary.total_short_call_lots)} 口
             </div>
             <div className="mt-0.5 tabular-nums text-xs text-zinc-600">
-              50,000 口上限使用率 {formatPct(summary.taifex_50k_limit_pct, 1)}
+              約當大台 {(summary.total_short_call_lots / 4).toLocaleString("en-US")} 口（上限 {formatPct(summary.taifex_50k_limit_pct, 1)}）
             </div>
           </div>
 

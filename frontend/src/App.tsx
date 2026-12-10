@@ -153,14 +153,17 @@ export function App() {
                   00406A
                 </span>
                 <h1 className="text-base font-bold text-zinc-900 sm:text-lg">
-                  Active Taiwan Income Tracker
+                  00406A Tracker
                 </h1>
               </div>
-              {lastSyncedAt && (
-                <p className="mt-0.5 text-[11px] text-zinc-500 tabular-nums">
-                  最後同步時間：{lastSyncedAt.replace("T", " ").replace("+08:00", "")}
-                </p>
-              )}
+              <p className="mt-0.5 text-xs text-zinc-600">
+                每日追蹤 00406A 的持股和期權變化
+                {lastSyncedAt && (
+                  <span className="ml-2 text-[11px] text-zinc-400 tabular-nums">
+                    ・最後同步 {lastSyncedAt.replace("T", " ").replace("+08:00", "")}
+                  </span>
+                )}
+              </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
@@ -181,15 +184,21 @@ export function App() {
                 </select>
               </div>
 
-              <button
-                type="button"
-                onClick={handleSync}
-                disabled={syncing}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#162C49] disabled:opacity-60"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
-                {syncing ? "同步中..." : "立即同步"}
-              </button>
+              {api.isStaticMode ? (
+                <span className="inline-flex min-h-[40px] items-center rounded-lg border border-[#D8E1EC] bg-[#F2F6FA] px-3 py-1.5 text-xs font-medium text-[#1E3A5F]">
+                  公開唯讀版・盤後自動更新
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleSync}
+                  disabled={syncing}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#1E3A5F] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#162C49] disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+                  {syncing ? "同步中..." : "立即同步"}
+                </button>
+              )}
             </div>
           </div>
 

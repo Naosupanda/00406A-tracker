@@ -236,6 +236,176 @@ def compute_stock_history(conn: sqlite3.Connection, code: str) -> dict:
     }
 
 
+def _get_futures_summary(
+    conn: sqlite3.Connection, nav_date: str, prev_date: Optional[str], future_weight: float
+) -> dict:
+    """Return TX futures contracts, total long lots, and day-over-day lot diff."""
+    futures = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT code, name, contract_ym, qty, weight, amount, price FROM futures_positions WHERE nav_date = ? ORDER BY contract_ym",
+            (nav_date,),
+        ).fetchall()
+    ]
+    tx_long_lots = sum(f["qty"] for f in futures if f["code"].upper() == "TX")
+    prev_tx_long_lots: Optional[float] = None
+    if prev_date:
+        r_prev_fut = conn.execute(
+            "SELECT SUM(qty) AS q FROM futures_positions WHERE nav_date = ? AND UPPER(code) = 'TX'",
+            (prev_date,),
+        ).fetchone()
+        if r_prev_fut and r_prev_fut["q"] is not None:
+            prev_tx_long_lots = float(r_prev_fut["q"])
+    return {
+        "tx_long_lots": tx_long_lots,
+        "tx_long_lots_diff": (tx_long_lots - prev_tx_long_lots) if prev_tx_long_lots is not None else None,
+        "future_weight": future_weight,
+        "futures": futures,
+    }
+
+
+def _allocate_strikes_delta_calibrated(
+    enriched_strikes: list[dict],
+    abs_qty: float,
+    target_delta: Optional[float],
+    qty_diff: Optional[float],
+) -> tuple[list[dict], dict[float, float]]:
+    """Select candidate strikes and allocate lots calibrated to official implied Delta & OI change.
+
+    Returns (candidates_list, allocation_by_strike).
+    """
+    active = [s for s in enriched_strikes if s["open_interest"] > 0]
+    if not active or abs_qty <= 0:
+        return [], {}
+
+    # Score each strike by OI, boosting strikes whose oi_change aligns with official qty_diff
+    # Note: official qty is negative for short calls, so qty_diff < 0 means net new short calls added.
+    def strike_score(s: dict) -> float:
+        base = float(s["open_interest"])
+        chg = s.get("oi_change")
+        if chg is not None and qty_diff is not None and abs(qty_diff) >= 50:
+            if qty_diff < 0 and chg > 0:
+                base += min(float(chg), abs(qty_diff)) * 0.6
+            elif qty_diff > 0 and chg < 0:
+                base += min(float(-chg), abs(qty_diff)) * 0.6
+        return base
+
+    by_oi = sorted(active, key=lambda x: x["open_interest"], reverse=True)
+
+    # Primary concentrated set (preserves tight OI matches like 40700/40800 when OI sum ~ abs_qty)
+    primary: list[dict] = []
+    running = 0
+    for idx, s in enumerate(by_oi):
+        if idx == 0 or running < abs_qty * 0.96 or s["open_interest"] >= max(500, abs_qty * 0.08):
+            primary.append(s)
+            running += s["open_interest"]
+            if running >= abs_qty and len(primary) >= 2:
+                break
+        if len(primary) >= 8:
+            break
+
+    # Compute primary greedy delta to check if primary alone already explains the position well
+    primary_rem = abs_qty
+    primary_lots = 0.0
+    primary_delta_sum = 0.0
+    for s in primary:
+        if primary_rem <= 0:
+            break
+        take = min(float(s["open_interest"]), primary_rem)
+        primary_lots += take
+        primary_delta_sum += take * float(s["est_delta"])
+        primary_rem -= take
+    primary_delta = (primary_delta_sum / primary_lots) if primary_lots > 0 else None
+
+    pool = list(primary)
+    pool_strikes = {s["strike"] for s in pool}
+
+    # Only expand beyond primary if primary doesn't cover abs_qty, OR primary has slack (>15% excess OI) with a large Delta mismatch
+    primary_oi_sum = sum(float(s["open_interest"]) for s in primary)
+    need_expand = (primary_lots < abs_qty * 0.98) or (
+        primary_oi_sum > abs_qty * 1.15
+        and target_delta is not None
+        and primary_delta is not None
+        and abs(primary_delta - target_delta) > 0.08
+    )
+    if need_expand:
+        by_score = sorted(active, key=strike_score, reverse=True)
+        for s in by_score[:12]:
+            if s["strike"] not in pool_strikes:
+                pool.append(s)
+                pool_strikes.add(s["strike"])
+
+    # Initial greedy allocation ordered by score descending
+    pool_by_score = sorted(pool, key=strike_score, reverse=True)
+    alloc: dict[float, float] = {s["strike"]: 0.0 for s in pool}
+    rem = abs_qty
+    for s in pool_by_score:
+        if rem <= 0:
+            break
+        take = min(float(s["open_interest"]), rem)
+        alloc[s["strike"]] = take
+        rem -= take
+
+    allocated_total = sum(alloc.values())
+
+    # Calibrate allocation toward official_implied_delta by shifting lots between strikes
+    if target_delta is not None and allocated_total > 0 and len(pool) >= 2:
+        delta_map = {s["strike"]: float(s["est_delta"]) for s in pool}
+        cap_map = {s["strike"]: float(s["open_interest"]) for s in pool}
+        score_map = {s["strike"]: strike_score(s) for s in pool}
+
+        for _ in range(200):
+            cur_delta = sum(alloc[k] * delta_map[k] for k in alloc) / allocated_total
+            err = target_delta - cur_delta
+            if abs(err) < 0.002:
+                break
+
+            # Need higher delta (err > 0) -> move lots from low-delta to high-delta strikes
+            # Need lower delta (err < 0) -> move lots from high-delta to low-delta strikes
+            if err > 0:
+                donors = sorted([k for k, v in alloc.items() if v > 0], key=lambda k: (delta_map[k], score_map[k]))
+                receivers = sorted([k for k, v in alloc.items() if cap_map[k] - v > 0], key=lambda k: (-delta_map[k], -score_map[k]))
+            else:
+                donors = sorted([k for k, v in alloc.items() if v > 0], key=lambda k: (-delta_map[k], score_map[k]))
+                receivers = sorted([k for k, v in alloc.items() if cap_map[k] - v > 0], key=lambda k: (delta_map[k], -score_map[k]))
+
+            moved = False
+            for d_k in donors:
+                for r_k in receivers:
+                    if d_k == r_k:
+                        continue
+                    d_diff = delta_map[r_k] - delta_map[d_k]
+                    if (err > 0 and d_diff <= 1e-5) or (err < 0 and d_diff >= -1e-5):
+                        continue
+                    max_shift = min(alloc[d_k], cap_map[r_k] - alloc[r_k])
+                    if max_shift <= 0:
+                        continue
+                    needed_shift = (err * allocated_total) / d_diff
+                    shift = min(max_shift, max(1.0, round(needed_shift)))
+                    if shift > max_shift:
+                        shift = max_shift
+                    alloc[d_k] -= shift
+                    alloc[r_k] += shift
+                    moved = True
+                    break
+                if moved:
+                    break
+            if not moved:
+                break
+
+    # Keep primary concentrated candidates plus any strike that received meaningful calibrated allocation
+    min_meaningful = max(50.0, abs_qty * 0.02)
+    final_strikes = {s["strike"] for s in primary}
+    if target_delta is not None:
+        # If calibrated allocation shifted away from unused primary strikes, keep allocated ones
+        allocated_keys = {k for k, v in alloc.items() if v >= min_meaningful}
+        if allocated_keys:
+            final_strikes = allocated_keys
+
+    candidates = [s for s in enriched_strikes if s["strike"] in final_strikes]
+    return candidates, alloc
+
+
 def compute_options_analysis(conn: sqlite3.Connection, nav_date: str) -> dict:
     """Analyze official option positions and cross-reference against TAIFEX OI."""
     snap = conn.execute("SELECT * FROM daily_snapshots WHERE nav_date = ?", (nav_date,)).fetchone()
@@ -351,7 +521,7 @@ def compute_options_analysis(conn: sqlite3.Connection, nav_date: str) -> dict:
             data_insufficient = True
             insufficient_reason = f"全市場 Call 總未平倉 ({total_market_oi:,} 口) 低於基金公布口數 ({int(abs_qty):,} 口)，資料可能尚未更新或契約代碼對應異常"
 
-        # Identify concentrated candidate strikes by ranking OI descending
+        # Identify concentrated candidate strikes calibrated against official implied Delta & OI change
         candidates: list[dict] = []
         candidate_oi_sum = 0
         residual_diff = None
@@ -360,42 +530,33 @@ def compute_options_analysis(conn: sqlite3.Connection, nav_date: str) -> dict:
         inferred_avg_delta = None
 
         if enriched_strikes:
-            by_oi = sorted([s for s in enriched_strikes if s["open_interest"] > 0], key=lambda x: x["open_interest"], reverse=True)
-            picked_strikes: set[float] = set()
-            running = 0
-            for idx, s in enumerate(by_oi):
-                if idx == 0 or running < abs_qty * 0.96 or s["open_interest"] >= max(500, abs_qty * 0.08):
-                    candidates.append(s)
-                    picked_strikes.add(s["strike"])
-                    running += s["open_interest"]
-                    if running >= abs_qty and len(candidates) >= 2:
-                        break
-                if len(candidates) >= 8:
-                    break
-
+            candidates, alloc_by_strike = _allocate_strikes_delta_calibrated(
+                enriched_strikes,
+                abs_qty=abs_qty,
+                target_delta=official_implied_delta,
+                qty_diff=qty_diff,
+            )
+            picked_strikes = {c["strike"] for c in candidates}
             for s in enriched_strikes:
                 if s["strike"] in picked_strikes:
                     s["is_candidate"] = True
+                    s["allocated_lots"] = round(alloc_by_strike.get(s["strike"], 0.0))
 
             candidate_oi_sum = sum(c["open_interest"] for c in candidates)
             residual_diff = candidate_oi_sum - int(round(abs_qty))
 
-            # Allocate matched lots greedily up to abs_qty for weighted strike/delta estimate
-            remaining = abs_qty
-            alloc_lots_total = 0.0
-            alloc_strike_sum = 0.0
-            alloc_delta_sum = 0.0
-            for c in candidates:
-                if remaining <= 0:
-                    break
-                take = min(float(c["open_interest"]), remaining)
-                alloc_lots_total += take
-                alloc_strike_sum += take * c["strike"]
-                alloc_delta_sum += take * c["est_delta"]
-                total_matched_strike_weights.append((take, c["strike"], c["est_delta"]))
-                remaining -= take
-
+            alloc_lots_total = sum(alloc_by_strike.values())
             if alloc_lots_total > 0:
+                alloc_strike_sum = sum(lots * c["strike"] for c in candidates for lots in [alloc_by_strike.get(c["strike"], 0.0)] if lots > 0)
+                alloc_delta_sum = sum(lots * c["est_delta"] for c in candidates for lots in [alloc_by_strike.get(c["strike"], 0.0)] if lots > 0)
+                # Include any remaining allocated lots across pool strikes
+                strike_meta = {s["strike"]: s for s in enriched_strikes}
+                alloc_strike_sum = sum(lots * strike_meta[k]["strike"] for k, lots in alloc_by_strike.items() if lots > 0)
+                alloc_delta_sum = sum(lots * strike_meta[k]["est_delta"] for k, lots in alloc_by_strike.items() if lots > 0)
+                for k, lots in alloc_by_strike.items():
+                    if lots > 0:
+                        total_matched_strike_weights.append((lots, strike_meta[k]["strike"], strike_meta[k]["est_delta"]))
+
                 weighted_avg_strike = round(alloc_strike_sum / alloc_lots_total, 1)
                 inferred_avg_delta = round(alloc_delta_sum / alloc_lots_total, 4)
                 if tx_spot:
@@ -458,11 +619,13 @@ def compute_options_analysis(conn: sqlite3.Connection, nav_date: str) -> dict:
 
     net_effective_exposure = round(float(snap["stock_weight"]) + float(snap["future_weight"]) + float(snap["option_weight"]), 2)
     stress_scenarios = _compute_short_gamma_stress(snap, contracts_out, tx_spot)
+    futures_summary = _get_futures_summary(conn, nav_date, prev_nav_date, float(snap["future_weight"]))
 
     return {
         "nav_date": nav_date,
         "prev_nav_date": prev_nav_date,
         "tx_spot": tx_spot,
+        "futures_summary": futures_summary,
         "summary": {
             "total_short_call_lots": total_short_call_lots,
             "taifex_50k_limit": int(TAIFEX_INSTITUTIONAL_CALL_LIMIT),
@@ -537,7 +700,7 @@ def _compute_short_gamma_stress(snap: sqlite3.Row, contracts: list[dict], tx_spo
                 for cand in cands:
                     if rem <= 0:
                         break
-                    take = min(float(cand["open_interest"]), rem)
+                    take = min(float(cand.get("allocated_lots") or cand["open_interest"]), rem)
                     _, d_new, _ = black76_call(f_shock, cand["strike"], T, RISK_FREE_RATE, cand["iv"] or DEFAULT_VOL)
                     c_delta_sum += take * d_new
                     c_lots += take
@@ -621,22 +784,10 @@ def build_overview(conn: sqlite3.Connection, nav_date: str) -> dict:
         else None
     )
 
-    futures = [
-        dict(r)
-        for r in conn.execute(
-            "SELECT code, name, contract_ym, qty, weight, amount, price FROM futures_positions WHERE nav_date = ? ORDER BY contract_ym",
-            (nav_date,),
-        ).fetchall()
-    ]
-    tx_long_lots = sum(f["qty"] for f in futures if f["code"].upper() == "TX")
-    prev_tx_long_lots: Optional[float] = None
-    if prev_date:
-        r_prev_fut = conn.execute(
-            "SELECT SUM(qty) AS q FROM futures_positions WHERE nav_date = ? AND UPPER(code) = 'TX'",
-            (prev_date,),
-        ).fetchone()
-        if r_prev_fut and r_prev_fut["q"] is not None:
-            prev_tx_long_lots = float(r_prev_fut["q"])
+    fut_info = _get_futures_summary(conn, nav_date, prev_date, float(snap["future_weight"]))
+    futures = fut_info["futures"]
+    tx_long_lots = fut_info["tx_long_lots"]
+    tx_long_lots_diff = fut_info["tx_long_lots_diff"]
 
     options_analysis = compute_options_analysis(conn, nav_date)
     stock_count_row = conn.execute("SELECT COUNT(*) AS cnt FROM stock_holdings WHERE nav_date = ?", (nav_date,)).fetchone()
@@ -662,7 +813,7 @@ def build_overview(conn: sqlite3.Connection, nav_date: str) -> dict:
             "stock_count": int(stock_count_row["cnt"]) if stock_count_row else 0,
             "future_weight": float(snap["future_weight"]),
             "tx_long_lots": tx_long_lots,
-            "tx_long_lots_diff": (tx_long_lots - prev_tx_long_lots) if prev_tx_long_lots is not None else None,
+            "tx_long_lots_diff": tx_long_lots_diff,
             "futures": futures,
             "option_weight": float(snap["option_weight"]),
             "margin_amount": float(snap["margin_amount"]),

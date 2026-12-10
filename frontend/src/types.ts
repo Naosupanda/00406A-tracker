@@ -144,6 +144,7 @@ export interface StrikeRow {
   est_delta: number;
   est_gamma: number;
   is_candidate: boolean;
+  allocated_lots?: number;
 }
 
 export interface ContractAnalysis {
@@ -181,6 +182,12 @@ export interface OptionsResponse {
   nav_date: string;
   prev_nav_date: string | null;
   tx_spot: number | null;
+  futures_summary?: {
+    tx_long_lots: number;
+    tx_long_lots_diff: number | null;
+    future_weight: number;
+    futures: FuturesPosition[];
+  };
   summary: RiskSummary;
   stress_scenarios: StressScenario[];
   contracts: ContractAnalysis[];

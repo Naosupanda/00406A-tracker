@@ -10,7 +10,9 @@ venv/
 node_modules/
 frontend/node_modules/
 frontend/dist/
+frontend/dist-static/
 frontend/dist-mcp/
+frontend/public/data/
 *.tsbuildinfo
 
 # Generated local scripts

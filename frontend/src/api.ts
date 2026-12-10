@@ -15,6 +15,9 @@ import type {
   SyncResponse,
 } from "./types";
 
+const isStaticMode =
+  import.meta.env.MODE === "static" || import.meta.env.VITE_STATIC_MODE === "true";
+
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, init);
   if (!resp.ok) {
@@ -30,22 +33,58 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   return resp.json() as Promise<T>;
 }
 
+async function resolveStaticDate(date?: string): Promise<string> {
+  if (date) return date;
+  const datesRes = await fetchJson<DatesResponse>("./data/dates.json");
+  if (!datesRes.latest_nav_date) {
+    throw new Error("尚無可顯示的歷史資料");
+  }
+  return datesRes.latest_nav_date;
+}
+
 export const api = {
   isMcpAppMode,
+  isStaticMode,
   getInitialMcpBundle,
   getMcpSnapshot: (date?: string): Promise<McpSnapshotBundle> => callMcpSnapshot(date),
-  getDates: () => fetchJson<DatesResponse>("/api/dates"),
-  getOverview: (date?: string) =>
-    fetchJson<OverviewResponse>(date ? `/api/overview?date=${encodeURIComponent(date)}` : "/api/overview"),
-  getStocks: (date?: string) =>
-    fetchJson<StocksResponse>(date ? `/api/stocks?date=${encodeURIComponent(date)}` : "/api/stocks"),
+  getDates: () =>
+    isStaticMode
+      ? fetchJson<DatesResponse>("./data/dates.json")
+      : fetchJson<DatesResponse>("/api/dates"),
+  getOverview: async (date?: string) =>
+    isStaticMode
+      ? fetchJson<OverviewResponse>(
+          `./data/snapshots/${encodeURIComponent(await resolveStaticDate(date))}/overview.json`
+        )
+      : fetchJson<OverviewResponse>(
+          date ? `/api/overview?date=${encodeURIComponent(date)}` : "/api/overview"
+        ),
+  getStocks: async (date?: string) =>
+    isStaticMode
+      ? fetchJson<StocksResponse>(
+          `./data/snapshots/${encodeURIComponent(await resolveStaticDate(date))}/stocks.json`
+        )
+      : fetchJson<StocksResponse>(
+          date ? `/api/stocks?date=${encodeURIComponent(date)}` : "/api/stocks"
+        ),
   getStockHistory: (code: string) =>
     isMcpAppMode
       ? callMcpStockHistory(code)
+      : isStaticMode
+      ? fetchJson<StockHistoryResponse>(`./data/stocks/${encodeURIComponent(code)}.json`)
       : fetchJson<StockHistoryResponse>(`/api/stocks/${encodeURIComponent(code)}/history`),
-  getOptions: (date?: string) =>
-    fetchJson<OptionsResponse>(date ? `/api/options?date=${encodeURIComponent(date)}` : "/api/options"),
+  getOptions: async (date?: string) =>
+    isStaticMode
+      ? fetchJson<OptionsResponse>(
+          `./data/snapshots/${encodeURIComponent(await resolveStaticDate(date))}/options.json`
+        )
+      : fetchJson<OptionsResponse>(
+          date ? `/api/options?date=${encodeURIComponent(date)}` : "/api/options"
+        ),
   triggerSync: async (days = 5): Promise<SyncResponse & { bundle?: McpSnapshotBundle }> => {
+    if (isStaticMode) {
+      throw new Error("公開靜態版本將於每個交易日盤後自動更新，不提供手動同步。");
+    }
     if (isMcpAppMode) {
       const bundle = await callMcpSync(days);
       if (!bundle.sync) {

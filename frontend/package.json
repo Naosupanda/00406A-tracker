@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:static": "tsc -b && vite build --mode static",
     "build:mcp": "tsc -b && vite build --config vite.mcp.config.ts",
     "preview": "vite preview"
   },

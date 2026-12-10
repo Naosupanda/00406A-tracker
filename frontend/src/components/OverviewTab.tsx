@@ -91,6 +91,84 @@ export const OverviewTab: React.FC<{ data: OverviewResponse }> = ({ data }) => {
 
   return (
     <div className="space-y-6">
+      {/* PINNED TOP BANNER: NET EFFECTIVE EXPOSURE */}
+      <section className="rounded-xl border border-[#C8D4E3] bg-gradient-to-r from-[#1E3A5F] via-[#244773] to-[#1E3A5F] p-5 text-white shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="rounded bg-white/15 px-2 py-0.5 text-[11px] font-semibold tracking-wide text-blue-100">
+                淨有效曝險比例
+              </span>
+              <span className="text-xs text-blue-100/80 tabular-nums">
+                淨值日 {data.nav_date}
+              </span>
+            </div>
+            <div className="mt-1.5 flex items-baseline gap-3">
+              <span className="tabular-nums text-3xl font-extrabold tracking-tight sm:text-4xl">
+                {formatPct(risk.net_effective_exposure_pct)}
+              </span>
+              <span className="text-xs text-blue-100/90">
+                股 + 期 + 權（Delta 調整後）
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+            <div className="rounded-lg bg-white/10 px-3 py-2 backdrop-blur-xs">
+              <div className="text-[11px] text-blue-100/80">股票持股</div>
+              <div className="mt-0.5 tabular-nums text-sm font-bold text-white sm:text-base">
+                +{formatPct(official.stock_weight)}
+              </div>
+            </div>
+            <div className="rounded-lg bg-white/10 px-3 py-2 backdrop-blur-xs">
+              <div className="text-[11px] text-blue-100/80">臺指期多單</div>
+              <div className="mt-0.5 tabular-nums text-sm font-bold text-emerald-200 sm:text-base">
+                {official.future_weight >= 0 ? "+" : ""}
+                {formatPct(official.future_weight)}
+              </div>
+            </div>
+            <div className="rounded-lg bg-white/10 px-3 py-2 backdrop-blur-xs">
+              <div className="text-[11px] text-blue-100/80">選擇權 Delta</div>
+              <div className="mt-0.5 tabular-nums text-sm font-bold text-amber-200 sm:text-base">
+                {formatPct(official.option_weight)}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Visual Exposure Composition Bar */}
+        <div className="mt-4">
+          <div className="flex h-2 w-full overflow-hidden rounded-full bg-white/15">
+            <div
+              className="h-full bg-sky-300 transition-all duration-300"
+              style={{ width: `${Math.max(0, Math.min(100, official.stock_weight))}%` }}
+              title={`股票持股 ${formatPct(official.stock_weight)}`}
+            />
+            <div
+              className="h-full bg-emerald-300 transition-all duration-300"
+              style={{
+                width: `${Math.max(
+                  0,
+                  Math.min(100 - Math.max(0, official.stock_weight), official.future_weight)
+                )}%`,
+              }}
+              title={`臺指期多單 ${formatPct(official.future_weight)}`}
+            />
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-blue-100/80 tabular-nums">
+            <span>
+              計算公式：{formatPct(official.stock_weight)}（股）
+              {official.future_weight >= 0 ? " + " : " "}
+              {formatPct(official.future_weight)}（期）
+              {official.option_weight >= 0 ? " + " : " - "}
+              {formatPct(Math.abs(official.option_weight))}（賣出買權）＝{" "}
+              <strong className="text-white">{formatPct(risk.net_effective_exposure_pct)}</strong>
+            </span>
+            <span>大台多單 {formatInt(official.tx_long_lots)} 口 ・ Short Call {formatInt(risk.total_short_call_lots)} 口</span>
+          </div>
+        </div>
+      </section>
+
       {/* SECTION 1: OFFICIAL CONFIRMED */}
       <section className="rounded-xl border border-[#C8D4E3] bg-white shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-xl border-b border-[#DCE5F0] bg-[#F2F6FA] px-5 py-3.5">
