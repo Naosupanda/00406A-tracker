@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
+import os from 'node:os';
 import path from 'node:path';
-import { Client } from 'file:///C:/Users/jacky/.gemini/config/plugins/etf-00406a-tracker/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js';
-import { StdioClientTransport } from 'file:///C:/Users/jacky/.gemini/config/plugins/etf-00406a-tracker/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js';
+import { pathToFileURL } from 'node:url';
 
-const PLUGIN_DIR = 'C:/Users/jacky/.gemini/config/plugins/etf-00406a-tracker';
-const NODE_EXE = 'C:/Users/jacky/AppData/Local/hermes/node/node.exe';
+const PLUGIN_DIR = process.env.PLUGIN_DIR || path.join(os.homedir(), '.gemini', 'config', 'plugins', 'etf-00406a-tracker');
+const NODE_EXE = process.env.NODE_EXE || process.execPath;
+const PROJECT_DIR = process.env.TRACKER_PROJECT_DIR || path.resolve(import.meta.dirname, '..');
+
+const sdkBase = path.join(PLUGIN_DIR, 'node_modules', '@modelcontextprotocol', 'sdk', 'dist', 'esm', 'client');
+const { Client } = await import(pathToFileURL(path.join(sdkBase, 'index.js')).href);
+const { StdioClientTransport } = await import(pathToFileURL(path.join(sdkBase, 'stdio.js')).href);
 
 async function main() {
   const transport = new StdioClientTransport({
@@ -12,8 +17,8 @@ async function main() {
     args: ['--no-warnings', path.join(PLUGIN_DIR, 'server.mjs')],
     env: {
       ...process.env,
-      TRACKER_PROJECT_DIR: 'C:/Users/jacky/.gemini/antigravity/scratch/00406a-tracker',
-      TRACKER_PYTHON_EXE: 'C:/Users/jacky/AppData/Local/hermes/hermes-agent/venv/Scripts/python.exe',
+      TRACKER_PROJECT_DIR: PROJECT_DIR,
+      TRACKER_PYTHON_EXE: process.env.TRACKER_PYTHON_EXE || 'python',
     },
   });
 

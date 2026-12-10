@@ -1,9 +1,8 @@
 $ErrorActionPreference = "Stop"
 $ProjectDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $FrontendDir = Join-Path $ProjectDir "frontend"
-$PluginDist = "C:\Users\jacky\.gemini\config\plugins\etf-00406a-tracker\dist"
+$PluginDist = if ($env:PLUGIN_DIST) { $env:PLUGIN_DIST } else { Join-Path $env:USERPROFILE ".gemini\config\plugins\etf-00406a-tracker\dist" }
 
-$env:PATH = "C:\Users\jacky\AppData\Local\hermes\node;" + $env:PATH
 Set-Location $FrontendDir
 npm.cmd run build
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

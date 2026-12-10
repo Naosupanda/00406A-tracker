@@ -2,6 +2,23 @@
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
 
+$FrontendDir = Join-Path $Root "frontend"
+$FrontendDist = Join-Path $FrontendDir "dist"
+if (-not (Test-Path $FrontendDist)) {
+    Write-Host "首次啟動偵測到尚未建置前端畫面，正在執行前端建置..." -ForegroundColor Yellow
+    Push-Location $FrontendDir
+    try {
+        if (-not (Test-Path (Join-Path $FrontendDir "node_modules"))) {
+            npm install
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        npm run build
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } finally {
+        Pop-Location
+    }
+}
+
 # Find LAN IPv4 for phone access on the same Wi-Fi
 $lanIp = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
     Where-Object { $_.IPAddress -notmatch '^127\.|^169\.254\.' -and $_.InterfaceAlias -notmatch 'vEthernet|Loopback|WSL' } |

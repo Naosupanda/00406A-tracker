@@ -11,6 +11,10 @@ node_modules/
 frontend/node_modules/
 frontend/dist/
 frontend/dist-mcp/
+*.tsbuildinfo
+
+# Generated local scripts
+scripts/run_sync.ps1
 
 # Local data & logs
 data/
