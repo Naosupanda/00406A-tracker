@@ -24,7 +24,7 @@
 ### 1. 取得專案並安裝相依套件
 
 ```bash
-git clone https://github.com/dtes40603-png/00406A-tracker.git
+git clone https://github.com/Naosupanda/00406A-tracker.git
 cd 00406A-tracker
 
 # 安裝後端 Python 套件
