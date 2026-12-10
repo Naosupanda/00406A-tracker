@@ -4,8 +4,8 @@ on:
   push:
     branches: ["main"]
   schedule:
-    # Mon-Fri 20:00 Taipei Time (UTC+8) -> 12:00 UTC
-    - cron: "0 12 * * 1-5"
+    # Mon-Fri 14:30 Taipei Time (UTC+8) -> 06:30 UTC
+    - cron: "30 6 * * 1-5"
   workflow_dispatch:
 
 permissions:
