@@ -24,6 +24,16 @@ def _write_json(path: Path, payload: dict) -> int:
     return len(text.encode("utf-8"))
 
 
+def complete_dates(conn) -> set[str]:
+    """Public charts require same-day CTBC holdings and TAIFEX regular-session data."""
+    return {row[0] for row in conn.execute("""
+        SELECT d.nav_date FROM daily_snapshots d
+        WHERE EXISTS (SELECT 1 FROM stock_holdings s WHERE s.nav_date = d.nav_date)
+          AND EXISTS (SELECT 1 FROM taifex_options o WHERE o.trade_date = d.nav_date)
+          AND EXISTS (SELECT 1 FROM taifex_futures f WHERE f.trade_date = d.nav_date)
+    """)}
+
+
 def export_static(out_dir: Path, max_days: int = 60) -> dict:
     """Export dates, per-day overview/stocks/options, and stock histories to JSON."""
     init_db()
@@ -33,7 +43,12 @@ def export_static(out_dir: Path, max_days: int = 60) -> dict:
         if not all_dates:
             raise RuntimeError("資料庫無任何資料可供匯出，請先執行 sync。")
 
-        selected_dates = all_dates[: max(1, max_days)]
+        available = complete_dates(conn)
+        selected_dates = [row for row in all_dates if row["nav_date"] in available][:max(1, max_days)]
+        if not selected_dates:
+            raise RuntimeError("No snapshot has same-day CTBC holdings and TAIFEX options/futures; keep the previous deployment.")
+        latest_complete = selected_dates[0]["nav_date"]
+        latest_pending = next((d["nav_date"] for d in all_dates if d["nav_date"] > latest_complete), None)
 
         if out_dir.exists():
             shutil.rmtree(out_dir)
@@ -46,6 +61,7 @@ def export_static(out_dir: Path, max_days: int = 60) -> dict:
             "dates": selected_dates,
             "latest_nav_date": selected_dates[0]["nav_date"],
             "last_synced_at": selected_dates[0]["synced_at"],
+            "pending_nav_date": latest_pending,
         }
         total_bytes += _write_json(out_dir / "dates.json", dates_payload)
         file_count += 1

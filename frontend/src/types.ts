@@ -10,6 +10,7 @@ export interface DatesResponse {
   dates: DateEntry[];
   latest_nav_date: string | null;
   last_synced_at: string | null;
+  pending_nav_date?: string | null;
 }
 
 export interface FuturesPosition {

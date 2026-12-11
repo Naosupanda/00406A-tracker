@@ -20,10 +20,21 @@ const TABS: Array<{ id: ActiveTab; label: string }> = [
   { id: "options", label: "選擇權與 OI 比對" },
 ];
 
+function taipeiWeekdayAfterCutoff(): string | null {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date()).map(({type, value}) => [type, value]));
+  const day = parts.year + "-" + parts.month + "-" + parts.day;
+  const weekday = new Date(day + "T00:00:00Z").getUTCDay();
+  return weekday > 0 && weekday < 6 && parts.hour + parts.minute >= "1430" ? day : null;
+}
+
 export function App() {
   const [dates, setDates] = useState<DateEntry[]>([]);
   const [selectedDate, setSelectedDate] = useState<string>("");
   const [activeTab, setActiveTab] = useState<ActiveTab>("overview");
+  const [pendingDate, setPendingDate] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
@@ -85,6 +96,7 @@ export function App() {
         }
         const res = await api.getDates();
         setDates(res.dates);
+        setPendingDate(res.pending_nav_date ?? null);
         setLastSyncedAt(res.last_synced_at);
         const nextDate =
           preferDate && res.dates.some((d) => d.nav_date === preferDate)
@@ -141,6 +153,9 @@ export function App() {
     }
   };
 
+  const latest = dates[0]?.nav_date;
+  const expected = taipeiWeekdayAfterCutoff();
+  const waiting = pendingDate || (expected && latest && latest < expected ? expected : null);
   return (
     <div className="min-h-screen bg-[#F7F6F2] text-[#18181B]">
       {/* Top Header (sticky on desktop, natural scroll on mobile for reading space) */}
@@ -202,6 +217,12 @@ export function App() {
             </div>
           </div>
 
+          {api.isStaticMode && latest && (
+            <p role="status" className="mt-2 text-xs text-zinc-700">
+              最新完整資料：{latest}
+              {waiting && <span className="ml-2 text-amber-800">等待 {waiting} 完整資料（休市則不更新）</span>}
+            </p>
+          )}
           {/* Navigation Tabs */}
           <nav className="mt-3 flex gap-1.5 overflow-x-auto pb-0.5" aria-label="主要分頁">
             {TABS.map((t) => {

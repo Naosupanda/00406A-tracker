@@ -21,6 +21,14 @@ from .fetchers import CTBCClient, TAIFEXClient
 TAIPEI_TZ = timezone(timedelta(hours=8))
 
 
+def announcement_dates(today: date, days: int) -> list[date]:
+    """Probe upcoming disclosure dates across weekends/holidays, not future NAVs."""
+    start = today - timedelta(days=max(days, 1))
+    end = today + timedelta(days=7)
+    return [d for n in range((end - start).days + 1)
+            if (d := start + timedelta(days=n)).weekday() < 5]
+
+
 def run_sync(days: int = 5, etf_id: str = "00406A") -> dict:
     """Fetch recent CTBC disclosures and corresponding TAIFEX TXO/TX data into SQLite."""
     init_db()
@@ -31,40 +39,35 @@ def run_sync(days: int = 5, etf_id: str = "00406A") -> dict:
         now_iso = datetime.now(TAIPEI_TZ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
 
         today = datetime.now(TAIPEI_TZ).date()
-        # Add +1 day ahead just in case server clock vs Taipei boundary
-        end_date = today + timedelta(days=1)
         start_date = today - timedelta(days=max(days, 1))
 
         synced_nav_dates: list[str] = []
-        skipped_dates: list[str] = []
         errors: list[str] = []
 
-        cursor = start_date
-        while cursor <= end_date:
-            if cursor.weekday() < 5:
-                iso = cursor.isoformat()
-                try:
-                    raw = ctbc.fetch_buyback(iso, etf_id=etf_id)
-                    if raw:
-                        parsed = CTBCClient.parse_buyback(raw, synced_at_iso=now_iso)
-                        snap = parsed["snapshot"]
-                        upsert_snapshot(conn, snap)
-                        replace_holdings_for_date(
-                            conn,
-                            snap["nav_date"],
-                            parsed["stocks"],
-                            parsed["futures"],
-                            parsed["options"],
-                        )
-                        conn.commit()
-                        if snap["nav_date"] not in synced_nav_dates:
-                            synced_nav_dates.append(snap["nav_date"])
-                    else:
-                        skipped_dates.append(iso)
-                except Exception as exc:
-                    errors.append(f"CTBC {iso}: {exc}")
+        for announcement in announcement_dates(today, days):
+            iso = announcement.isoformat()
+            try:
+                raw = ctbc.fetch_buyback(iso, etf_id=etf_id)
+                if raw:
+                    parsed = CTBCClient.parse_buyback(raw, synced_at_iso=now_iso)
+                    snap = parsed["snapshot"]
+                    nav_day = date.fromisoformat(snap["nav_date"])
+                    if nav_day < start_date or nav_day > today or nav_day > announcement:
+                        continue
+                    if snap["announce_date"] != iso or not parsed["stocks"]:
+                        continue
+                    upsert_snapshot(conn, snap)
+                    replace_holdings_for_date(
+                        conn, snap["nav_date"], parsed["stocks"], parsed["futures"], parsed["options"]
+                    )
+                    conn.commit()
+                    if snap["nav_date"] not in synced_nav_dates:
+                        synced_nav_dates.append(snap["nav_date"])
+            except Exception as exc:
+                conn.rollback()
+                errors.append(f"CTBC {iso}: {exc}")
+            finally:
                 time.sleep(0.15)
-            cursor += timedelta(days=1)
 
         synced_nav_dates.sort()
 
