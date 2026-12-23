@@ -1,0 +1,19 @@
+{
+  "name": "00406A Tracker",
+  "short_name": "00406A",
+  "description": "CTBC Active Taiwan Income ETF (00406A) daily holdings, TX futures, and TXO open interest tracker",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F7F6F2",
+  "theme_color": "#1E3A5F",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

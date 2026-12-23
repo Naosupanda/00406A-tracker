@@ -264,79 +264,65 @@ def _get_futures_summary(
     }
 
 
-def _allocate_strikes_delta_calibrated(
-    enriched_strikes: list[dict],
-    abs_qty: float,
+DELTA_LOW_CONFIDENCE_THRESHOLD = 0.15
+
+
+def _score_strike_for_institutional_short_call(
+    s: dict,
     target_delta: Optional[float],
     qty_diff: Optional[float],
-) -> tuple[list[dict], dict[float, float]]:
-    """Select candidate strikes and allocate lots calibrated to official implied Delta & OI change.
+    abs_qty: float,
+) -> float:
+    """Heuristic score favoring high-OI, low-turnover, Delta-plausible institutional short call strikes."""
+    oi = float(s["open_interest"])
+    if oi <= 0:
+        return 0.0
 
-    Returns (candidates_list, allocation_by_strike).
-    """
-    active = [s for s in enriched_strikes if s["open_interest"] > 0]
-    if not active or abs_qty <= 0:
-        return [], {}
+    vol = float(s.get("volume") or 0.0)
+    turnover = vol / max(oi, 1.0)
+    # Static lock-up bonus: active ETF positions tend to have low daily vol/OI after entry
+    static_factor = 1.0 / (1.0 + 1.5 * turnover)
 
-    # Score each strike by OI, boosting strikes whose oi_change aligns with official qty_diff
+    est_d = float(s["est_delta"])
+    settle = s.get("settlement")
+    delta_factor = 1.0
+    if target_delta is not None:
+        # Heavily down-weight deep-OTM penny options when fund's official implied Delta is substantial
+        if target_delta >= 0.25 and est_d < 0.05:
+            delta_factor = 0.04
+        elif target_delta >= 0.25 and settle is not None and settle < 5.0:
+            delta_factor = 0.10
+        else:
+            # Mild preference for strikes closer to target_delta without killing split-strike clusters
+            d_dist = abs(est_d - target_delta)
+            delta_factor = 1.0 / (1.0 + 0.8 * d_dist)
+
+    base = oi * static_factor * delta_factor
+
+    # Boost strikes whose daily ΔOI aligns with official short-call qty_diff
     # Note: official qty is negative for short calls, so qty_diff < 0 means net new short calls added.
-    def strike_score(s: dict) -> float:
-        base = float(s["open_interest"])
-        chg = s.get("oi_change")
-        if chg is not None and qty_diff is not None and abs(qty_diff) >= 50:
-            if qty_diff < 0 and chg > 0:
-                base += min(float(chg), abs(qty_diff)) * 0.6
-            elif qty_diff > 0 and chg < 0:
-                base += min(float(-chg), abs(qty_diff)) * 0.6
-        return base
+    chg = s.get("oi_change")
+    if chg is not None and qty_diff is not None and abs(qty_diff) >= 50:
+        if qty_diff < 0 and chg > 0:
+            base += min(float(chg), abs(qty_diff)) * 0.8
+        elif qty_diff > 0 and chg < 0:
+            base += min(float(-chg), abs(qty_diff)) * 0.8
 
-    by_oi = sorted(active, key=lambda x: x["open_interest"], reverse=True)
+    # Mild penalty if strike is tiny relative to the fund's position
+    if oi < max(150.0, abs_qty * 0.015):
+        base *= 0.6
 
-    # Primary concentrated set (preserves tight OI matches like 40700/40800 when OI sum ~ abs_qty)
-    primary: list[dict] = []
-    running = 0
-    for idx, s in enumerate(by_oi):
-        if idx == 0 or running < abs_qty * 0.96 or s["open_interest"] >= max(500, abs_qty * 0.08):
-            primary.append(s)
-            running += s["open_interest"]
-            if running >= abs_qty and len(primary) >= 2:
-                break
-        if len(primary) >= 8:
-            break
+    return base
 
-    # Compute primary greedy delta to check if primary alone already explains the position well
-    primary_rem = abs_qty
-    primary_lots = 0.0
-    primary_delta_sum = 0.0
-    for s in primary:
-        if primary_rem <= 0:
-            break
-        take = min(float(s["open_interest"]), primary_rem)
-        primary_lots += take
-        primary_delta_sum += take * float(s["est_delta"])
-        primary_rem -= take
-    primary_delta = (primary_delta_sum / primary_lots) if primary_lots > 0 else None
 
-    pool = list(primary)
-    pool_strikes = {s["strike"] for s in pool}
-
-    # Only expand beyond primary if primary doesn't cover abs_qty, OR primary has slack (>15% excess OI) with a large Delta mismatch
-    primary_oi_sum = sum(float(s["open_interest"]) for s in primary)
-    need_expand = (primary_lots < abs_qty * 0.98) or (
-        primary_oi_sum > abs_qty * 1.15
-        and target_delta is not None
-        and primary_delta is not None
-        and abs(primary_delta - target_delta) > 0.08
-    )
-    if need_expand:
-        by_score = sorted(active, key=strike_score, reverse=True)
-        for s in by_score[:12]:
-            if s["strike"] not in pool_strikes:
-                pool.append(s)
-                pool_strikes.add(s["strike"])
-
-    # Initial greedy allocation ordered by score descending
-    pool_by_score = sorted(pool, key=strike_score, reverse=True)
+def _run_delta_swap_calibration(
+    pool: list[dict],
+    abs_qty: float,
+    target_delta: Optional[float],
+    score_map: dict[float, float],
+) -> dict[float, float]:
+    """Greedy-fill pool by score descending, then shift lots to match target_delta."""
+    pool_by_score = sorted(pool, key=lambda s: score_map.get(s["strike"], 0.0), reverse=True)
     alloc: dict[float, float] = {s["strike"]: 0.0 for s in pool}
     rem = abs_qty
     for s in pool_by_score:
@@ -347,60 +333,115 @@ def _allocate_strikes_delta_calibrated(
         rem -= take
 
     allocated_total = sum(alloc.values())
+    if target_delta is None or allocated_total <= 0 or len(pool) < 2:
+        return alloc
 
-    # Calibrate allocation toward official_implied_delta by shifting lots between strikes
-    if target_delta is not None and allocated_total > 0 and len(pool) >= 2:
-        delta_map = {s["strike"]: float(s["est_delta"]) for s in pool}
-        cap_map = {s["strike"]: float(s["open_interest"]) for s in pool}
-        score_map = {s["strike"]: strike_score(s) for s in pool}
+    delta_map = {s["strike"]: float(s["est_delta"]) for s in pool}
+    cap_map = {s["strike"]: float(s["open_interest"]) for s in pool}
 
-        for _ in range(200):
-            cur_delta = sum(alloc[k] * delta_map[k] for k in alloc) / allocated_total
-            err = target_delta - cur_delta
-            if abs(err) < 0.002:
+    # Allow up to 0.10 tolerance for TX-futures vs cash-spot/internal-valuation basis noise
+    # so we don't cannibalize tight institutional OI blocks into far-OTM penny options.
+    delta_tol = 0.10
+
+    for _ in range(300):
+        cur_delta = sum(alloc[k] * delta_map[k] for k in alloc) / allocated_total
+        err = target_delta - cur_delta
+        if abs(err) <= delta_tol:
+            break
+
+        # Do not use far-OTM penny options as mathematical "ballast" when target_delta is substantial
+        def is_ballast(k: float) -> bool:
+            return target_delta >= 0.25 and delta_map[k] < 0.08
+
+        if err > 0:
+            donors = sorted([k for k, v in alloc.items() if v > 0], key=lambda k: (score_map.get(k, 0.0), delta_map[k]))
+            receivers = sorted([k for k, v in alloc.items() if cap_map[k] - v > 0], key=lambda k: (-delta_map[k], -score_map.get(k, 0.0)))
+        else:
+            donors = sorted([k for k, v in alloc.items() if v > 0], key=lambda k: (score_map.get(k, 0.0), -delta_map[k]))
+            receivers = sorted([k for k, v in alloc.items() if cap_map[k] - v > 0 and not is_ballast(k)], key=lambda k: (delta_map[k], -score_map.get(k, 0.0)))
+
+        moved = False
+        for d_k in donors:
+            for r_k in receivers:
+                if d_k == r_k:
+                    continue
+                d_diff = delta_map[r_k] - delta_map[d_k]
+                if (err > 0 and d_diff <= 1e-5) or (err < 0 and d_diff >= -1e-5):
+                    continue
+                max_shift = min(alloc[d_k], cap_map[r_k] - alloc[r_k])
+                if max_shift <= 0:
+                    continue
+                needed_shift = (err * allocated_total) / d_diff
+                shift = min(max_shift, max(1.0, round(needed_shift)))
+                alloc[d_k] -= shift
+                alloc[r_k] += shift
+                moved = True
                 break
-
-            # Need higher delta (err > 0) -> move lots from low-delta to high-delta strikes
-            # Need lower delta (err < 0) -> move lots from high-delta to low-delta strikes
-            if err > 0:
-                donors = sorted([k for k, v in alloc.items() if v > 0], key=lambda k: (delta_map[k], score_map[k]))
-                receivers = sorted([k for k, v in alloc.items() if cap_map[k] - v > 0], key=lambda k: (-delta_map[k], -score_map[k]))
-            else:
-                donors = sorted([k for k, v in alloc.items() if v > 0], key=lambda k: (-delta_map[k], score_map[k]))
-                receivers = sorted([k for k, v in alloc.items() if cap_map[k] - v > 0], key=lambda k: (delta_map[k], -score_map[k]))
-
-            moved = False
-            for d_k in donors:
-                for r_k in receivers:
-                    if d_k == r_k:
-                        continue
-                    d_diff = delta_map[r_k] - delta_map[d_k]
-                    if (err > 0 and d_diff <= 1e-5) or (err < 0 and d_diff >= -1e-5):
-                        continue
-                    max_shift = min(alloc[d_k], cap_map[r_k] - alloc[r_k])
-                    if max_shift <= 0:
-                        continue
-                    needed_shift = (err * allocated_total) / d_diff
-                    shift = min(max_shift, max(1.0, round(needed_shift)))
-                    if shift > max_shift:
-                        shift = max_shift
-                    alloc[d_k] -= shift
-                    alloc[r_k] += shift
-                    moved = True
-                    break
-                if moved:
-                    break
-            if not moved:
+            if moved:
                 break
+        if not moved:
+            break
 
-    # Keep primary concentrated candidates plus any strike that received meaningful calibrated allocation
+    return alloc
+
+
+def _allocate_strikes_delta_calibrated(
+    enriched_strikes: list[dict],
+    abs_qty: float,
+    target_delta: Optional[float],
+    qty_diff: Optional[float],
+) -> tuple[list[dict], dict[float, float]]:
+    """Select candidate strikes and allocate lots calibrated to institutional fingerprint, OI change, and official implied Delta.
+
+    Returns (candidates_list, allocation_by_strike).
+    """
+    active = [s for s in enriched_strikes if s["open_interest"] > 0]
+    if not active or abs_qty <= 0:
+        return [], {}
+
+    score_map = {
+        s["strike"]: _score_strike_for_institutional_short_call(s, target_delta, qty_diff, abs_qty)
+        for s in active
+    }
+    by_score = sorted(active, key=lambda x: score_map[x["strike"]], reverse=True)
+
+    # Initial focused pool: top institutional-scoring strikes covering at least 1.5x abs_qty (up to 16 strikes)
+    pool: list[dict] = []
+    pool_strikes: set[float] = set()
+    running_oi = 0.0
+    for s in by_score:
+        pool.append(s)
+        pool_strikes.add(s["strike"])
+        running_oi += float(s["open_interest"])
+        if len(pool) >= 8 and running_oi >= abs_qty * 1.5:
+            break
+        if len(pool) >= 16:
+            break
+
+    alloc = _run_delta_swap_calibration(pool, abs_qty, target_delta, score_map)
+
+    # If the focused pool still can't get within 0.12 of target_delta, widen to top 40 strikes by OI/score
+    allocated_total = sum(alloc.values())
+    if target_delta is not None and allocated_total > 0:
+        delta_map = {s["strike"]: float(s["est_delta"]) for s in active}
+        cur_delta = sum(alloc[k] * delta_map[k] for k in alloc) / allocated_total
+        if abs(cur_delta - target_delta) > 0.12 or allocated_total < abs_qty * 0.98:
+            widened = list(pool)
+            for s in sorted(active, key=lambda x: (score_map[x["strike"]], x["open_interest"]), reverse=True)[:40]:
+                if s["strike"] not in pool_strikes:
+                    widened.append(s)
+                    pool_strikes.add(s["strike"])
+            alloc_wide = _run_delta_swap_calibration(widened, abs_qty, target_delta, score_map)
+            wide_total = sum(alloc_wide.values())
+            if wide_total > 0:
+                wide_delta = sum(alloc_wide[k] * delta_map[k] for k in alloc_wide) / wide_total
+                if wide_total > allocated_total or abs(wide_delta - target_delta) < abs(cur_delta - target_delta) - 0.02:
+                    alloc = alloc_wide
+
     min_meaningful = max(50.0, abs_qty * 0.02)
-    final_strikes = {s["strike"] for s in primary}
-    if target_delta is not None:
-        # If calibrated allocation shifted away from unused primary strikes, keep allocated ones
-        allocated_keys = {k for k, v in alloc.items() if v >= min_meaningful}
-        if allocated_keys:
-            final_strikes = allocated_keys
+    final_strikes = {k for k, v in alloc.items() if v >= min_meaningful}
+    if not final_strikes:
+        final_strikes = {k for k, v in alloc.items() if v > 0}
 
     candidates = [s for s in enriched_strikes if s["strike"] in final_strikes]
     return candidates, alloc
@@ -562,6 +603,18 @@ def compute_options_analysis(conn: sqlite3.Connection, nav_date: str) -> dict:
                 if tx_spot:
                     moneyness_pct = round((tx_spot - weighted_avg_strike) / tx_spot * 100.0, 2)
 
+        delta_gap: Optional[float] = None
+        low_confidence = data_insufficient
+        confidence_reason = insufficient_reason
+        if official_implied_delta is not None and inferred_avg_delta is not None:
+            delta_gap = round(abs(inferred_avg_delta - official_implied_delta), 4)
+            if delta_gap > DELTA_LOW_CONFIDENCE_THRESHOLD and not low_confidence:
+                low_confidence = True
+                confidence_reason = (
+                    f"推估平均 Delta ({inferred_avg_delta:.3f}) 與官方權重反推 Delta "
+                    f"({official_implied_delta:.3f}) 差距達 {delta_gap:.3f}，履約價配置可信度偏低。"
+                )
+
         # Build chart slice centered around spot and candidate strikes (keep top-OI & near-spot readable)
         chart_strikes = _build_chart_strikes(enriched_strikes, tx_spot)
 
@@ -586,6 +639,9 @@ def compute_options_analysis(conn: sqlite3.Connection, nav_date: str) -> dict:
                     "disclaimer": "此區塊為期交所全市場未平倉量 (OI) 交叉推估，非投信官方逐口履約價明細。",
                     "data_insufficient": data_insufficient,
                     "insufficient_reason": insufficient_reason,
+                    "delta_gap": delta_gap,
+                    "low_confidence": low_confidence,
+                    "confidence_reason": confidence_reason,
                     "total_market_oi": total_market_oi,
                     "candidate_oi_sum": candidate_oi_sum,
                     "residual_diff": residual_diff,
@@ -617,6 +673,10 @@ def compute_options_analysis(conn: sqlite3.Connection, nav_date: str) -> dict:
         overall_nominal_weight = round(total_notional / nav_total * 100.0, 2)
         overall_official_implied_delta = round((abs(float(snap["option_weight"])) / 100.0 * nav_total) / total_notional, 4)
 
+    overall_delta_gap: Optional[float] = None
+    if overall_official_implied_delta is not None and overall_inferred_delta is not None:
+        overall_delta_gap = round(abs(overall_inferred_delta - overall_official_implied_delta), 4)
+
     net_effective_exposure = round(float(snap["stock_weight"]) + float(snap["future_weight"]) + float(snap["option_weight"]), 2)
     stress_scenarios = _compute_short_gamma_stress(snap, contracts_out, tx_spot)
     futures_summary = _get_futures_summary(conn, nav_date, prev_nav_date, float(snap["future_weight"]))
@@ -638,6 +698,8 @@ def compute_options_analysis(conn: sqlite3.Connection, nav_date: str) -> dict:
             "inferred_weighted_strike": overall_weighted_strike,
             "inferred_moneyness_pct": overall_moneyness_pct,
             "inferred_avg_delta": overall_inferred_delta,
+            "delta_gap": overall_delta_gap,
+            "low_confidence": any(c["inferred"]["low_confidence"] for c in contracts_out),
             "net_effective_exposure_pct": net_effective_exposure,
         },
         "stress_scenarios": stress_scenarios,

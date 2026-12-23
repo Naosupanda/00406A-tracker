@@ -141,12 +141,17 @@ const ContractSplitCard: React.FC<{ contract: ContractAnalysis; txSpot: number |
             <span>{inf.disclaimer}</span>
           </div>
 
-          {inf.data_insufficient && (
+          {inf.data_insufficient ? (
             <div className="mt-3 flex items-start gap-2 rounded-md border border-[#F8C9CE] bg-[#FDF2F2] px-3 py-2 text-xs text-[#C82333]">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{inf.insufficient_reason}</span>
             </div>
-          )}
+          ) : inf.low_confidence && inf.confidence_reason ? (
+            <div className="mt-3 flex items-start gap-2 rounded-md border border-[#F5C69A] bg-[#FFF4E8] px-3 py-2 text-xs text-[#9A4200]">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{inf.confidence_reason}</span>
+            </div>
+          ) : null}
 
           {/* Strike OI Distribution Chart */}
           {inf.chart_strikes.length > 0 && (

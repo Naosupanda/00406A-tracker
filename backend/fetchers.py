@@ -30,9 +30,9 @@ WEEKDAY_CODE_MAP = {
     "TX5": "W5",
     "TXU": "F1",
     "TXV": "F2",
-    "TXW": "F3",
-    "TXX": "F4",
-    "TXY": "F5",
+    "TXX": "F3",
+    "TXY": "F4",
+    "TXZ": "F5",
 }
 
 CN_NUM_MAP = {"一": "1", "二": "2", "三": "3", "四": "4", "五": "5"}
@@ -95,9 +95,6 @@ def map_ctbc_option_to_taifex(code: str, name: str, contract_ym: str) -> str:
     if not clean_ym:
         return clean_code
 
-    if clean_code in WEEKDAY_CODE_MAP:
-        return f"{clean_ym}{WEEKDAY_CODE_MAP[clean_code]}"
-
     if clean_code == "TXO" or "第三週週三" in clean_name:
         return clean_ym
 
@@ -108,6 +105,9 @@ def map_ctbc_option_to_taifex(code: str, name: str, contract_ym: str) -> str:
     m_fri = re.search(r"第([一二三四五])週週五", clean_name)
     if m_fri:
         return f"{clean_ym}F{CN_NUM_MAP[m_fri.group(1)]}"
+
+    if clean_code in WEEKDAY_CODE_MAP:
+        return f"{clean_ym}{WEEKDAY_CODE_MAP[clean_code]}"
 
     if "週" not in clean_name:
         return clean_ym

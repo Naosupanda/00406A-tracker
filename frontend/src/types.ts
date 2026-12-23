@@ -35,6 +35,8 @@ export interface RiskSummary {
   inferred_weighted_strike: number | null;
   inferred_moneyness_pct: number | null;
   inferred_avg_delta: number | null;
+  delta_gap?: number | null;
+  low_confidence?: boolean;
   net_effective_exposure_pct: number;
 }
 
@@ -168,6 +170,9 @@ export interface ContractAnalysis {
     disclaimer: string;
     data_insufficient: boolean;
     insufficient_reason: string;
+    delta_gap?: number | null;
+    low_confidence?: boolean;
+    confidence_reason?: string;
     total_market_oi: number;
     candidate_oi_sum: number;
     residual_diff: number | null;
